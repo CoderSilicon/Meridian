@@ -1,42 +1,25 @@
-![Meridian](./public/favicon.svg)
+![Meridian](src/lib/assets/favicon.svg)
 
-# Meridian
-**Meridian** is a high-performance, peer-to-peer (P2P) file transfer application built differently from its competitors. By removing the "middleman" server from the data path, It can establishe a direct encrypted tunnel between devices, ensuring your data never touches a third-party cloud.
-
-
-
-## ⚡ The Philosophy
-Most "file sharing" apps upload your data to a bucket which later is used to access and download it. **This flaw planted the seeds of Meridian.** 
-As it follows these strict guidelines:
-- **Zero Storage:** It never touch your files. The server only acts as a "matchmaker" (Signaling) to help two devices find each other.
-- **Absolute Privacy:** Data is streamed directly via WebRTC. Once the connection is made, the signaling server is discarded maintaining the connection between only the peers.
-
-- **Browser-to-Browser:** No installation required. No accounts. Just a code and a connection.
+# Mêridian
+**Mêridian** is a high-performance, peer-to-peer (P2P) file transfer application built differently from its competitors. By removing the "middleman" server from the data path, It can establishe a direct encrypted tunnel between devices, ensuring your data never touches a third-party cloud.
 
 
 
-## Features
--  **Real-Time Streaming:** Files start sending the moment the receiver clicks "Accept."
--  **End-to-End Privacy:** Direct P2P transfer means no server-side logging of your data.
--  **Simplicity over Professionalism:** Designed with a high-contrast, simple user interface which doesn't require you to learn it before using it 
-- **Unlimited File Size:** Since we don't store the data, there are no arbitrary upload limits.
+## Core
+Most file-sharing apps work by uploading your files to a cloud server or storage bucket first, and then letting others download them from there; Mêridian was built to avoid that completely. It follows a privacy-first approach where your files are never stored on *any server*. Instead, the *server* only helps two devices **discover and connect** with each other. Once the connection is *established*, files are streamed directly between browsers using WebRTC, and the signaling server is **no longer involved**. This creates a secure peer-to-peer connection with **no accounts, no installations, and no unnecessary storage** — just open the browser, enter a code, and connect.
 
-
-
-## Technical Stack
-* **Frontend:** [SolidJS](https://www.solidjs.com/) (For reactive, blazingly fast UI updates)
+## Stack
+* **Frontend:** [Svelte](https://www.solidjs.com/) (For reactive, blazingly fast UI updates)
 * **Backend:** [Node.js](https://nodejs.org/) with [Socket.io](https://socket.io/) (Signaling & Room Management)
 * **Protocol:** [WebRTC](https://webrtc.org/) (DataChannel for P2P streaming)
 * **Deployment:** [Vercel](https://vercel.com) & [Render](https://render.com/)
 
 
-## How it Works
+## Architecture
 - **The Handshake:** The Sender creates a room. The Server generates a unique 8-digit session code.
--   **The Discovery:** The Receiver enters the code. The Server introduces the two peers.
+-  **The Discovery:** The Receiver enters the code. The Server introduces the two peers.
 -  **The Tunnel:** Using WebRTC, the devices negotiate a direct path (STUN/ICE).
 -  **The Transfer:** The file is sliced into chunks and sent directly across the "Meridian."
-
-
 
 
 ## Privacy & Security

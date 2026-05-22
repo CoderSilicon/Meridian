@@ -1,7 +1,10 @@
-import { defineConfig } from 'vite'
-import solid from 'vite-plugin-solid'
-import tailwindcss from '@tailwindcss/vite'
+import tailwindcss from '@tailwindcss/vite';
+import { sveltekit } from '@sveltejs/kit/vite';
+import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [solid(), tailwindcss()],
-})
+	plugins: [tailwindcss(), sveltekit()],
+	ssr: {
+		noExternal: ['lucide-svelte']
+	}
+});
