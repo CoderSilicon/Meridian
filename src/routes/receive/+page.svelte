@@ -1,190 +1,354 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { signal } from '$lib/socket';
-	import Header from '$lib/components/header.svelte';
+	import {
+		ArrowLeft,
+		Download,
+		Check,
+		X,
+		RotateCcw,
+		Wifi,
+		WifiOff,
+		FileDown,
+		ShieldCheck,
+		ShieldAlert
+	} from '@lucide/svelte';
 
-	let isServerActive = $state(false);
-	let serverChecked = $state(false);
-	let handshakeId = $state('');
-	let isConnected = $state(false);
-	let status = $state('Ready for handshake');
-	let progress = $state(0);
+	import { Signaling, normalizeCode } from '$lib/signaling';
+	import { Peer } from '$lib/rtc';
+	import {
+		FileReceiver,
+		type IncomingFile,
+		type ReceiveResult,
+		type ReceiveProgress
+	} from '$lib/transfer';
+	import { formatBytes, clampPercent } from '$lib/format';
 
-	let pc: RTCPeerConnection;
-	let receivedChunks: ArrayBuffer[] = [];
-	let fileMeta: { name: string; size: number } | null = null;
-	let bytesReceived = 0;
+	// ---- state ----
+	let code = $state('');
+	let joined = $state(false);
+	let connected = $state(false);
+	let signalingConnected = $state(false);
 
-	function connectToPeer() {
-		const code = handshakeId.toUpperCase();
-		pc = new RTCPeerConnection({
-			iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
-		});
+	let incoming = $state<IncomingFile | null>(null);
+	let percent = $state(0);
+	let received = $state(0);
+	let total = $state(0);
 
-		pc.onicecandidate = (e) => {
-			if (e.candidate) signal.emit('candidate', { code, candidate: e.candidate });
-		};
+	let lastResult = $state<ReceiveResult | null>(null);
+	let error = $state('');
 
-		pc.ondatachannel = (event) => {
-			const channel = event.channel;
-			channel.onopen = () => {
-				isConnected = true;
-				status = 'Connected! Awaiting payload...';
-			};
+	// ---- internals ----
+	let signaling: Signaling | null = null;
+	let session: Peer | null = null;
+	let receiver: FileReceiver | null = null;
+	let joinTimer: ReturnType<typeof setTimeout> | null = null;
 
-			channel.onmessage = (e) => {
-				if (typeof e.data === 'string') {
-					const msg = JSON.parse(e.data);
-					if (msg.type === 'metadata') fileMeta = msg;
-					if (msg.type === 'eof') downloadFile();
-				} else {
-					receivedChunks.push(e.data);
-					bytesReceived += e.data.byteLength;
-					if (fileMeta) progress = Math.round((bytesReceived / fileMeta.size) * 100);
-				}
-			};
-		};
+	const canJoin = $derived(normalizeCode(code).length === 8 && !joined);
 
-		signal.emit('join-room', { code });
+	// ---- lifecycle ----
+	onMount(() => {
+		signaling = new Signaling();
+		signalingConnected = signaling.connected;
+		signaling.onConnect(() => (signalingConnected = true));
+		signaling.onDisconnect(() => (signalingConnected = false));
 
-		signal.on('offer', async (data: { sdp: string }) => {
-			const offer = new RTCSessionDescription({
-				type: 'offer',
-				sdp: data.sdp
-			}); // Cast inside the block
-			await pc.setRemoteDescription(new RTCSessionDescription(offer));
-			const answer = await pc.createAnswer();
-			await pc.setLocalDescription(answer);
-			signal.emit('answer', { code, answer });
-		});
-
-		signal.on('candidate', (cand: unknown) => {
-			const candidate = cand as RTCIceCandidateInit;
-			void pc.addIceCandidate(new RTCIceCandidate(candidate));
-		});
-	}
-
-	function downloadFile() {
-		const blob = new Blob(receivedChunks);
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement('a');
-		a.href = url;
-		a.download = fileMeta?.name || 'meridian_transfer';
-		a.click();
-		status = 'Payload Acquired.';
-	}
-
-	function reset() {
-		if (handshakeId) signal.emit('leave-room', { code: handshakeId });
-		pc?.close();
-		isConnected = false;
-		handshakeId = '';
-		status = 'Connection Severed.';
-		progress = 0;
-		receivedChunks = [];
-		bytesReceived = 0;
-	}
-
-	onMount(async () => {
-		try {
-			const response = await fetch('https://meridite.onrender.com/alive');
-			isServerActive = response.status === 200;
-		} catch {
-			isServerActive = false;
-		} finally {
-			serverChecked = true;
+		// Deep-link support: /receive?code=XXXX-XXXX
+		const params = new URLSearchParams(location.search);
+		const fromUrl = params.get('code');
+		if (fromUrl) {
+			code = normalizeCode(fromUrl);
+			join();
 		}
 	});
 
-	onDestroy(() => pc?.close());
+	onDestroy(() => {
+		if (joinTimer) clearTimeout(joinTimer);
+		session?.close();
+		signaling?.close();
+	});
+
+	// ---- actions ----
+	function join() {
+		const normalized = normalizeCode(code);
+		if (normalized.length !== 8 || !signaling) return;
+
+		code = normalized;
+		joined = true;
+		connected = false;
+		error = '';
+		lastResult = null;
+		incoming = null;
+
+		session = Peer.receiver(signaling, normalized, {
+			onChannelOpen: () => {
+				connected = true;
+				if (joinTimer) clearTimeout(joinTimer);
+				const channel = session?.channel;
+				if (channel) {
+					receiver = new FileReceiver(channel, {
+						onStart: (file) => {
+							incoming = file;
+							total = file.size;
+							received = 0;
+							percent = 0;
+							lastResult = null;
+							error = '';
+						},
+						onProgress: (p: ReceiveProgress) => {
+							received = p.received;
+							total = p.total;
+							percent = clampPercent(p.percent);
+						},
+						onComplete: (result) => {
+							incoming = null;
+							lastResult = result;
+							percent = 100;
+							download(result);
+						},
+						onCancel: () => {
+							incoming = null;
+							percent = 0;
+						},
+						onError: (err) => {
+							error = err instanceof Error ? err.message : 'Receiving failed.';
+						}
+					});
+				}
+			},
+			onChannelClose: () => (connected = false),
+			onMessage: (data) => void receiver?.handle(data),
+			onError: (e) => console.error('Rove peer error:', e)
+		});
+
+		// Friendly timeout if nothing connects.
+		if (joinTimer) clearTimeout(joinTimer);
+		joinTimer = setTimeout(() => {
+			if (!connected) {
+				error =
+					'Couldn’t connect. Check the code, make sure the other device is still sharing, and try again.';
+			}
+		}, 15000);
+	}
+
+	function cancelReceive() {
+		receiver?.cancel();
+		incoming = null;
+		percent = 0;
+	}
+
+	function resetForAnother() {
+		lastResult = null;
+		incoming = null;
+		percent = 0;
+		error = '';
+	}
+
+	function download(result: ReceiveResult) {
+		const url = URL.createObjectURL(result.blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = result.name || 'download';
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	}
+
+	function leave() {
+		if (joinTimer) clearTimeout(joinTimer);
+		session?.close();
+		session = null;
+		receiver = null;
+		joined = false;
+		connected = false;
+		code = '';
+		incoming = null;
+		lastResult = null;
+		error = '';
+		percent = 0;
+	}
 </script>
 
-<Header />
-<div
-	class="flex h-screen w-full flex-col items-center justify-center bg-white p-6 font-sans text-[#0a0a0a] selection:bg-[#0a0a0a] selection:text-white dark:bg-[#0a0a0a] dark:text-white dark:selection:bg-white dark:selection:text-[#0a0a0a]"
->
-	<main class="relative z-10 w-full max-w-md space-y-16">
-		{#if !serverChecked}
-			<div
-				class="flex h-64 items-center justify-center font-mono text-[10px] tracking-[0.3em] text-[#888] uppercase dark:text-[#aaa]"
-			>
-				Probing Network...
-			</div>
-		{:else if isServerActive}
-			<div class="space-y-12">
-				<div class="space-y-6 text-center">
-					<a
-						href={resolve('/')}
-						class="inline-block text-[10px] font-bold tracking-[0.2em] text-[#888] uppercase transition-colors hover:text-[#0a0a0a] dark:hover:text-white"
-					>
-						← Back
-					</a>
-					<h2 class="text-4xl font-light tracking-tight text-[#0a0a0a] dark:text-white">
-						Inbound Link
-					</h2>
-					<p class="text-sm text-[#666] dark:text-[#aaa]">
-						Provide the session handshake code to intercept payload.
-					</p>
-				</div>
+<div class="mx-auto w-full max-w-xl flex-1 px-4 py-8 sm:px-6">
+	<a
+		href={resolve('/')}
+		class="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+	>
+		<ArrowLeft size={16} /> Back
+	</a>
 
-				<div class="space-y-8">
-					<input
-						type="text"
-						bind:value={handshakeId}
-						disabled={isConnected}
-						placeholder="ENTER IDENTIFIER"
-						class="w-full border-b-2 border-[#eaeaea] bg-transparent py-4 text-center font-mono text-2xl tracking-[0.4em] text-[#0a0a0a] transition-colors placeholder:text-[#ccc] focus:border-[#0a0a0a] focus:outline-none disabled:opacity-50 dark:border-[#2a2a2a] dark:text-white dark:placeholder:text-[#444] dark:focus:border-white"
-					/>
+	<h1 class="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+		Receive a file
+	</h1>
+	<p class="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+		Enter the code from the other device to get the file.
+	</p>
 
-					{#if isConnected}
-						<div class="flex gap-4">
-							<button
-								disabled
-								class="relative w-full bg-[#f5f5f5] py-6 text-[10px] font-bold tracking-[0.2em] text-[#0a0a0a] uppercase dark:bg-[#1a1a1a] dark:text-white"
-							>
-								<div
-									class="absolute inset-y-0 left-0 bg-[#eaeaea] transition-all duration-300 dark:bg-[#2a2a2a]"
-									style="width: {progress}%"
-								></div>
-								<span class="relative z-10">Receiving: {progress}%</span>
-							</button>
-							<button
-								onclick={reset}
-								class="w-1/3 border border-[#eaeaea] bg-white py-6 text-[10px] font-bold tracking-[0.2em] text-[#0a0a0a] uppercase transition-colors hover:border-[#0a0a0a] dark:border-[#2a2a2a] dark:bg-[#121212] dark:text-white dark:hover:border-white"
-							>
-								Server
-							</button>
-						</div>
-					{:else}
-						<button
-							onclick={connectToPeer}
-							disabled={!handshakeId}
-							class="w-full bg-[#0a0a0a] py-6 text-[10px] font-bold tracking-[0.2em] text-white uppercase transition-all hover:bg-black disabled:cursor-not-allowed disabled:bg-[#f5f5f5] disabled:text-[#888] dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-[#eaeaea] dark:disabled:bg-[#1a1a1a] dark:disabled:text-[#555]"
-						>
-							Establish Connection
-						</button>
-					{/if}
-				</div>
-
-				<div
-					class="border-t border-[#eaeaea] pt-8 text-center font-mono text-[10px] font-bold tracking-[0.25em] text-[#888] uppercase dark:border-[#2a2a2a] dark:text-[#aaa]"
-				>
-					{status}
-				</div>
-			</div>
-		{:else}
-			<div
-				class="flex flex-col items-center justify-center space-y-6 py-12 text-center text-[#0a0a0a] dark:text-white"
-			>
-				<div class="font-mono text-5xl font-light">:)</div>
-				<div>
-					<h2 class="text-2xl font-light tracking-tight">Signal Server Offline</h2>
-					<p class="mt-2 text-sm text-[#888] dark:text-[#aaa]">
-						The infrastructure is currently cycling. Hold tight.
-					</p>
-				</div>
-			</div>
+	<!-- connection status -->
+	<div class="mt-4 flex items-center gap-2" aria-live="polite">
+		<span class="pill">
+			{#if signalingConnected}
+				<Wifi size={13} class="text-green-500" /> Online
+			{:else}
+				<WifiOff size={13} class="text-zinc-400" /> Connecting…
+			{/if}
+		</span>
+		{#if connected}
+			<span class="pill text-zinc-900 dark:text-zinc-100"><Check size={13} /> Connected</span>
 		{/if}
-	</main>
+	</div>
+
+	{#if !joined}
+		<!-- step 1: enter code -->
+		<div class="card mt-6 p-5">
+			<label for="code" class="block text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+				Enter the code
+			</label>
+			<input
+				id="code"
+				type="text"
+				value={code}
+				oninput={(e) => (code = normalizeCode(e.currentTarget.value))}
+				onkeydown={(e) => {
+					if (e.key === 'Enter' && canJoin) join();
+				}}
+				placeholder="XXXX-XXXX"
+				autocomplete="off"
+				autocapitalize="characters"
+				spellcheck={false}
+				maxlength={9}
+				class="input mt-3 text-center font-mono text-xl tracking-[0.15em] uppercase"
+			/>
+			<button type="button" onclick={join} disabled={!canJoin} class="btn-primary mt-4 w-full">
+				<Download size={16} /> Join
+			</button>
+			<p class="mt-3 text-center text-xs text-zinc-500 dark:text-zinc-400">
+				8 letters or numbers. Case doesn’t matter.
+			</p>
+		</div>
+	{:else}
+		<!-- connected: incoming / progress / done -->
+		<div class="mt-6" aria-live="polite">
+			{#if incoming}
+				<div class="card p-5">
+					<div class="flex items-center gap-3">
+						<span
+							class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-900 text-white"
+						>
+							<FileDown size={16} />
+						</span>
+						<div class="min-w-0 flex-1">
+							<p class="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+								{incoming.name}
+							</p>
+							<p class="text-xs text-zinc-500 dark:text-zinc-400">{formatBytes(incoming.size)}</p>
+						</div>
+					</div>
+
+					<div class="mt-4 flex items-center justify-between text-sm">
+						<span class="font-medium text-zinc-900 dark:text-zinc-100">Receiving…</span>
+						<span class="text-zinc-500 dark:text-zinc-400">{percent}%</span>
+					</div>
+					<div
+						class="progress-track mt-3"
+						role="progressbar"
+						aria-valuenow={percent}
+						aria-valuemin={0}
+						aria-valuemax={100}
+					>
+						<div class="progress-fill" style="width: {percent}%"></div>
+					</div>
+					<div class="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+						{formatBytes(received)} of {formatBytes(total)}
+					</div>
+
+					<button type="button" onclick={cancelReceive} class="btn-danger mt-4 w-full">
+						<X size={15} /> Cancel
+					</button>
+				</div>
+			{:else if lastResult}
+				<div class="card p-5">
+					<div class="flex items-center gap-3">
+						<span
+							class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-200 text-zinc-900 dark:text-zinc-100"
+						>
+							<Check size={18} />
+						</span>
+						<div class="min-w-0 flex-1">
+							<p class="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+								{lastResult.name}
+							</p>
+							<p class="text-xs text-zinc-500 dark:text-zinc-400">
+								{formatBytes(lastResult.received)}
+							</p>
+						</div>
+					</div>
+
+					<div
+						class="mt-3 flex items-center gap-1.5 text-xs
+						{lastResult.verified ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-900 dark:text-zinc-100'}"
+					>
+						{#if lastResult.verified}
+							<ShieldCheck size={14} /> Verified — every byte arrived intact
+						{:else}
+							<ShieldAlert size={14} /> Received, but integrity check failed
+						{/if}
+					</div>
+
+					<div class="mt-4 grid grid-cols-2 gap-2">
+						<button
+							type="button"
+							onclick={() => lastResult && download(lastResult)}
+							class="btn-secondary"
+						>
+							<Download size={15} /> Save again
+						</button>
+						<button type="button" onclick={resetForAnother} class="btn-secondary">
+							<RotateCcw size={15} /> Receive another
+						</button>
+					</div>
+				</div>
+			{:else}
+				<div class="card p-8 text-center">
+					<span
+						class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+					>
+						<FileDown size={22} />
+					</span>
+					<p class="mt-3 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+						{connected ? 'Waiting for a file…' : 'Connecting…'}
+					</p>
+					<p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+						The other device can send now. It downloads automatically when it arrives.
+					</p>
+				</div>
+			{/if}
+
+			{#if error}
+				<div
+					class="card mt-3 border-zinc-300 p-4 text-sm text-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
+					role="alert"
+				>
+					{error}
+					<button type="button" onclick={leave} class="btn-secondary mt-3 w-full">
+						<RotateCcw size={15} /> Try again
+					</button>
+				</div>
+			{/if}
+
+			<button type="button" onclick={leave} class="btn-ghost mt-4 w-full text-zinc-500">
+				<X size={15} /> Stop
+			</button>
+		</div>
+	{/if}
+
+	{#if !joined && error}
+		<div
+			class="card mt-3 border-zinc-300 p-4 text-sm text-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
+			role="alert"
+		>
+			{error}
+		</div>
+	{/if}
 </div>

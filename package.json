@@ -1,5 +1,5 @@
 {
-	"name": "new",
+	"name": "rove",
 	"private": true,
 	"version": "0.0.1",
 	"type": "module",
@@ -21,7 +21,6 @@
 		"@sveltejs/vite-plugin-svelte": "^7.0.0",
 		"@tailwindcss/vite": "^4.2.2",
 		"@types/node": "^22",
-		"@types/ws": "^8.18.1",
 		"eslint": "^10.2.0",
 		"eslint-config-prettier": "^10.1.8",
 		"eslint-plugin-svelte": "^3.17.0",
@@ -38,9 +37,6 @@
 	},
 	"dependencies": {
 		"@lucide/svelte": "^1.16.0",
-		"@sveltejs/adapter-node": "^5.5.4",
-		"axios": "^1.16.1",
-		"socket.io-client": "^4.8.3",
-		"ws": "^8.20.1"
+		"socket.io-client": "^4.8.3"
 	}
 }

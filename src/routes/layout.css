@@ -1,3 +1,121 @@
 @import 'tailwindcss';
 
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* ------------------------------------------------------------------ */
+/* Monochrome design system                                            */
+/*   Black · white · gray only. No purple, no accent colors.           */
+/*   Flat · rounded · shadow-free.                                     */
+/* ------------------------------------------------------------------ */
+@theme {
+	--font-sans:
+		ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+	--font-mono: ui-monospace, 'SF Mono', 'SFMono-Regular', 'Cascadia Code', 'Roboto Mono', monospace;
+}
+
+/* ------------------------------------------------------------------ */
+/* Base                                                                */
+/* ------------------------------------------------------------------ */
+@layer base {
+	:root {
+		color-scheme: light;
+	}
+	:root.dark {
+		color-scheme: dark;
+	}
+
+	html {
+		-webkit-text-size-adjust: 100%;
+	}
+
+	body {
+		@apply bg-zinc-50 font-sans text-zinc-900 antialiased;
+		@apply dark:bg-zinc-950 dark:text-zinc-100;
+	}
+
+	::selection {
+		@apply bg-zinc-300 text-zinc-900;
+		@apply dark:bg-zinc-700 dark:text-zinc-100;
+	}
+
+	/* visible, consistent focus; no shadows */
+	:focus-visible {
+		@apply ring-2 ring-zinc-500/50 ring-offset-2 ring-offset-zinc-50 outline-none;
+		@apply dark:ring-zinc-400/40 dark:ring-offset-zinc-950;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		*::before,
+		*::after {
+			animation-duration: 0.001ms !important;
+			transition-duration: 0.001ms !important;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Reusable components — flat, rounded, shadow-free, monochrome        */
+/* ------------------------------------------------------------------ */
+@layer components {
+	.card {
+		@apply rounded-2xl border border-zinc-200 bg-white;
+		@apply dark:border-zinc-800 dark:bg-zinc-900;
+	}
+
+	/* ---- buttons ---- */
+	.btn,
+	.btn-primary,
+	.btn-secondary,
+	.btn-ghost,
+	.btn-danger {
+		@apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 py-2.5;
+		@apply text-sm font-medium transition-colors select-none;
+		@apply disabled:pointer-events-none disabled:opacity-50;
+	}
+
+	/* primary = solid monochrome, inverts in dark mode */
+	.btn-primary {
+		@apply bg-zinc-900 text-white hover:bg-zinc-800;
+		@apply dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white;
+	}
+
+	.btn-secondary {
+		@apply border border-zinc-200 bg-white text-zinc-900 hover:bg-zinc-100;
+		@apply dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800;
+	}
+
+	.btn-ghost {
+		@apply text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900;
+		@apply dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100;
+	}
+
+	.btn-danger {
+		@apply border border-zinc-200 bg-white text-zinc-900 hover:bg-zinc-100;
+		@apply dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800;
+	}
+
+	/* ---- inputs ---- */
+	.input {
+		@apply min-h-11 w-full rounded-xl border border-zinc-200 bg-white px-4 py-2.5;
+		@apply text-sm text-zinc-900 transition-colors placeholder:text-zinc-400;
+		@apply focus:border-zinc-500;
+		@apply dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500;
+	}
+
+	/* ---- progress ---- */
+	.progress-track {
+		@apply h-2.5 w-full overflow-hidden rounded-full bg-zinc-200;
+		@apply dark:bg-zinc-800;
+	}
+	.progress-fill {
+		@apply h-full rounded-full bg-zinc-900 transition-[width] duration-150;
+		@apply dark:bg-zinc-100;
+	}
+
+	/* ---- small status pill ---- */
+	.pill {
+		@apply inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium;
+		@apply bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300;
+	}
+}

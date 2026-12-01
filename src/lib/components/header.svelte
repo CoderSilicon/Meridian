@@ -1,47 +1,48 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import logo from '$lib/assets/favicon.svg';
+	import { resolve } from '$app/paths';
+	import Logo from '$lib/components/logo.svelte';
 	import { Moon, Sun } from '@lucide/svelte';
 
-	// Safe reactive boolean for state evaluation
-	let isDarkState = $state(false);
+	let isDark = $state(false);
 
 	onMount(() => {
-		// This block is completely safe from SSR execution
-		isDarkState = document.documentElement.classList.contains('dark');
+		isDark = document.documentElement.classList.contains('dark');
 	});
 
 	function toggleTheme() {
-		isDarkState = !isDarkState;
-		if (isDarkState) {
-			document.documentElement.classList.add('dark');
-		} else {
-			document.documentElement.classList.remove('dark');
+		isDark = !isDark;
+		document.documentElement.classList.toggle('dark', isDark);
+		try {
+			localStorage.setItem('rove-theme', isDark ? 'dark' : 'light');
+		} catch {
+			/* storage may be unavailable */
 		}
 	}
 </script>
 
-<header
-	class="relative z-10 flex w-full items-center justify-between border-b border-zinc-200 px-8 py-6 transition-colors duration-500 dark:border-zinc-900 "
->
-	<div class="flex items-center gap-4">
-		<img
-			src={logo}
-			alt="Mêridian"
-			class="h-12 w-12 opacity-100 transition-all duration-500 dark:opacity-90 dark:invert"
-		/>
-	</div>
-
-	<div class="flex items-center gap-6">
-		<button
-			onclick={toggleTheme}
-			class="group flex h-9 w-9 items-center justify-center text-zinc-500 transition-all duration-300 hover:scale-105 hover:text-black hover:shadow-sm dark:text-zinc-400 dark:hover:text-white dark:hover:shadow-none"
-			aria-label="Toggle Theme"
+<header class="border-b border-zinc-200 dark:border-zinc-800">
+	<div class="mx-auto flex w-full max-w-3xl items-center justify-between px-4 py-3 sm:px-6">
+		<a
+			href={resolve('/')}
+			class="flex items-center gap-2.5 rounded-lg text-zinc-900 dark:text-zinc-100"
+			aria-label="Rove home"
 		>
-			{#if isDarkState}
-				<Sun size={19} class="transition-transform group-hover:rotate-45" />
+			<Logo class="h-8 w-8" />
+			<span class="text-base font-semibold tracking-tight">Rove</span>
+		</a>
+
+		<button
+			type="button"
+			onclick={toggleTheme}
+			class="btn-ghost h-11 w-11 rounded-xl p-0"
+			aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+			title={isDark ? 'Light mode' : 'Dark mode'}
+		>
+			{#if isDark}
+				<Sun size={18} />
 			{:else}
-				<Moon size={19} class="transition-transform group-hover:-rotate-12" />
+				<Moon size={18} />
 			{/if}
 		</button>
 	</div>
