@@ -1,35 +1,44 @@
-![Meridian](src/lib/assets/favicon.svg)
+![Rove](src/lib/assets/favicon.svg)
 
-# Mêridian
-**Mêridian** is a high-performance, peer-to-peer (P2P) file transfer application built differently from its competitors. By removing the "middleman" server from the data path, It can establishe a direct encrypted tunnel between devices, ensuring your data never touches a third-party cloud.
+# Rove
 
+**Rove** sends files **directly from one device to another** over an encrypted
+peer-to-peer connection. There are no accounts, nothing is uploaded to a cloud,
+and no third party ever touches your files. The limit is whatever your network
+can handle — big files stream through, they aren't loaded all at once.
 
+## How it works
 
-## Core
-Most file-sharing apps work by uploading your files to a cloud server or storage bucket first, and then letting others download them from there; Mêridian was built to avoid that completely. It follows a privacy-first approach where your files are never stored on *any server*. Instead, the *server* only helps two devices **discover and connect** with each other. Once the connection is *established*, files are streamed directly between browsers using WebRTC, and the signaling server is **no longer involved**. This creates a secure peer-to-peer connection with **no accounts, no installations, and no unnecessary storage** — just open the browser, enter a code, and connect.
+1. **Send:** choose a file.
+2. **Share:** send the other device the short code (or the copyable link).
+3. **Receive:** enter the code on the other device. The file downloads
+   automatically and its integrity is verified.
 
-## Stack
-* **Frontend:** [Svelte](https://www.solidjs.com/) (For reactive, blazingly fast UI updates)
-* **Backend:** [Node.js](https://nodejs.org/) with [Socket.io](https://socket.io/) (Signaling & Room Management)
-* **Protocol:** [WebRTC](https://webrtc.org/) (DataChannel for P2P streaming)
-* **Deployment:** [Vercel](https://vercel.com) & [Render](https://render.com/)
-
+No "handshakes", no "payloads", no "mounting" — just share a code.
 
 ## Architecture
-- **The Handshake:** The Sender creates a room. The Server generates a unique 8-digit session code.
--  **The Discovery:** The Receiver enters the code. The Server introduces the two peers.
--  **The Tunnel:** Using WebRTC, the devices negotiate a direct path (STUN/ICE).
--  **The Transfer:** The file is sliced into chunks and sent directly across the "Meridian."
 
+- **Peer-to-peer:** files are streamed directly between browsers with **WebRTC**
+  `RTCDataChannel`. A small **signaling server** only helps the two devices find
+  each other (exchange connection info); it is not in the data path and learns
+  nothing about your files.
+- **Transfer engine:** ordered + reliable channel; the file is **streamed** in
+  memory-safe slices, chunk size adapts to the transport, **backpressure**
+  keeps big files from overrunning the buffer, and every transfer is verified
+  with a streaming **CRC-32** checksum plus a final acknowledgement. Supports
+  cancellation.
+- **Signaling:** `socket.io` — room code creation, peer introduction, trickle
+  ICE. Ephemeral; no database.
 
-## Privacy & Security
-Meridian is built on the principle of **Ephemeral Connectivity**. 
-* No database.
-* No tracking cookies.
-* Room codes expire immediately after a successful connection or disconnection.
+## Stack
 
-<br/>
-<br/>
-<br/>
+- **Frontend:** [Svelte](https://svelte.dev) 5 + [SvelteKit](https://svelte.dev/docs/kit)
+- **Styling:** [Tailwind CSS](https://tailwindcss.com) 4 (flat, rounded, shadow-free)
+- **Protocol:** [WebRTC](https://webrtc.org) `DataChannel`
+- **Signaling:** [Node.js](https://nodejs.org) + [socket.io](https://socket.io)
 
-> **Built by [CoderSilicon](https://github.com/CoderSilicon)** > *It is always better to differ from others.*
+## Privacy
+
+- No accounts, no tracking, no storage on any server.
+- File bytes travel only between the two peers.
+- Room codes are single-use and discarded when the connection ends.

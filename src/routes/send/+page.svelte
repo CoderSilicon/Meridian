@@ -1,274 +1,382 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { Copy, Upload } from '@lucide/svelte';
 	import { resolve } from '$app/paths';
-	import { signal } from '$lib/socket';
-	import { sendFileChunks } from '$lib/dataTransfer';
-	import Header from '$lib/components/header.svelte';
+	import {
+		Copy,
+		Check,
+		Upload,
+		X,
+		ArrowLeft,
+		Send,
+		RotateCcw,
+		Link2,
+		Wifi,
+		WifiOff
+	} from '@lucide/svelte';
 
-	// Svelte native state variables (No more createSignal)
-	let isServerActive = $state(false);
-	let serverChecked = $state(false);
-	let file: File | null = $state(null);
+	import { Signaling, generateCode, displayCode } from '$lib/signaling';
+	import { Peer, type PeerStatus } from '$lib/rtc';
+	import { sendFile, TransferCancelledError, type SendProgress } from '$lib/transfer';
+	import { formatBytes, formatSpeed, clampPercent } from '$lib/format';
+
+	// ---- state ----
+	let file = $state<File | null>(null);
 	let isDragging = $state(false);
-	let generatedCode = $state('');
-	let peerConnected = $state(false);
-	let progress = $state(0);
+	let inputRef = $state<HTMLInputElement | null>(null);
 
-	let pc: RTCPeerConnection;
-	let dataChannel: RTCDataChannel;
-	let inputRef: HTMLInputElement | null = $state(null);
+	let code = $state('');
+	let signalingConnected = $state(false);
+	let peerStatus = $state<PeerStatus>('connecting');
+	let channelOpen = $state(false);
 
-	async function initConnection() {
-		generatedCode = await signal.generateCode();
+	let sending = $state(false);
+	let sent = $state(false);
+	let sentBytes = $state(0);
+	let totalBytes = $state(0);
+	let percent = $state(0);
+	let speed = $state(0);
+	let error = $state('');
 
-		pc = new RTCPeerConnection({
-			iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
-		});
+	let copied = $state<'code' | 'link' | null>(null);
 
-		dataChannel = pc.createDataChannel('fileTransfer', { ordered: true });
-		dataChannel.onopen = () => (peerConnected = true);
-		dataChannel.onclose = () => (peerConnected = false);
+	// ---- internals ----
+	let signaling: Signaling | null = null;
+	let session: Peer | null = null;
+	let abort: AbortController | null = null;
+	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
-		pc.onicecandidate = (e) => {
-			if (e.candidate) signal.emit('candidate', { code: generatedCode, candidate: e.candidate });
-		};
+	const shareLink = $derived(
+		code ? `${typeof location !== 'undefined' ? location.origin : ''}/receive?code=${code}` : ''
+	);
+	const connected = $derived(channelOpen);
 
-		signal.emit('create-room', { code: generatedCode });
-
-		signal.on('receiver-joined', async () => {
-			const offer = await pc.createOffer();
-			await pc.setLocalDescription(offer);
-			signal.emit('offer', { code: generatedCode, offer });
-		});
-
-		signal.on('answer', (data: unknown) => {
-			const answer = data as RTCSessionDescriptionInit;
-			void pc.setRemoteDescription(new RTCSessionDescription(answer));
-		});
-		signal.on('candidate', (cand: unknown) => {
-			const candidate = cand as RTCIceCandidateInit;
-			void pc.addIceCandidate(new RTCIceCandidate(candidate));
-		});
-
-		signal.on('receiver-left', () => {
-			alert('Receiver canceled the connection.');
-			reset();
-		});
-
-		dataChannel.onclose = () => reset();
-
-		pc.onconnectionstatechange = () => {
-			if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-				reset();
-			}
-		};
-	}
-
-	async function handleSend() {
-		if (file && dataChannel?.readyState === 'open') {
-			const handleProgressUpdate = (bytesSent: number, totalBytes: number) => {
-				let percentage = Math.round((bytesSent / totalBytes) * 100);
-				progress = percentage > 100 ? 100 : percentage;
-
-				if (progress === 100) {
-					setTimeout(() => (progress = 0), 1000);
-				}
-			};
-
-			try {
-				await sendFileChunks(dataChannel, file, handleProgressUpdate);
-				alert('Transfer complete!');
-			} catch (error) {
-				alert('Transfer interrupted: ' + error);
-			}
-		}
-	}
-
-	function reset() {
-		pc?.close();
-		dataChannel?.close();
-		generatedCode = '';
-		peerConnected = false;
-		progress = 0;
-		file = null;
-	}
-
-	onMount(async () => {
-		try {
-			const response = await fetch('https://meridite.onrender.com/alive');
-
-			isServerActive = response.ok;
-		} catch (error) {
-			console.error('Error checking server status:', error);
-			isServerActive = false;
-		} finally {
-			serverChecked = true;
+	// Auto-send as soon as both a file and a connected peer are ready.
+	$effect(() => {
+		if (file && channelOpen && !sending && !sent) {
+			void startSend();
 		}
 	});
 
-	onDestroy(() => pc?.close());
+	// ---- lifecycle ----
+	onMount(() => {
+		code = generateCode();
+		signaling = new Signaling();
+		signalingConnected = signaling.connected;
+		signaling.onConnect(() => (signalingConnected = true));
+		signaling.onDisconnect(() => (signalingConnected = false));
+
+		session = Peer.sender(signaling, code, {
+			onChannelOpen: () => (channelOpen = true),
+			onChannelClose: () => {
+				channelOpen = false;
+			},
+			onStatus: (status) => (peerStatus = status),
+			onError: (e) => console.error('Rove peer error:', e)
+		});
+
+		signaling.on('receiver-left', () => {
+			channelOpen = false;
+			if (sending) cancelSend();
+		});
+	});
+
+	onDestroy(() => {
+		cancelSend();
+		session?.close();
+		signaling?.close();
+		if (copyTimer) clearTimeout(copyTimer);
+	});
+
+	// ---- file selection ----
+	function setFile(next: File | null) {
+		file = next;
+		sent = false;
+		error = '';
+		percent = 0;
+		sentBytes = 0;
+		totalBytes = next?.size ?? 0;
+		speed = 0;
+	}
+
+	function onDrop(event: DragEvent) {
+		event.preventDefault();
+		isDragging = false;
+		const picked = event.dataTransfer?.files?.[0];
+		if (picked) setFile(picked);
+	}
+
+	function onPick(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		const picked = input.files?.[0];
+		if (picked) setFile(picked);
+		input.value = ''; // allow picking the same file again
+	}
+
+	// ---- transfer ----
+	async function startSend() {
+		const channel = session?.channel;
+		const current = file;
+		if (!channel || channel.readyState !== 'open' || !current || sending) return;
+
+		sending = true;
+		sent = false;
+		error = '';
+		sentBytes = 0;
+		totalBytes = current.size;
+		percent = 0;
+		speed = 0;
+		abort = new AbortController();
+
+		try {
+			const result = await sendFile(channel, current, session?.pc ?? null, {
+				signal: abort.signal,
+				onProgress: (p: SendProgress) => {
+					sentBytes = p.sent;
+					totalBytes = p.total;
+					percent = clampPercent(p.percent);
+					speed = p.bytesPerSecond;
+				}
+			});
+
+			sent = true;
+			percent = 100;
+			sentBytes = current.size;
+			speed = 0;
+			if (!result.acknowledged) {
+				// Sent everything, but the peer couldn't verify integrity.
+				error = 'Sent, but the other device couldn’t verify the file.';
+			}
+		} catch (err) {
+			if (err instanceof TransferCancelledError) {
+				// user/peer cancelled — not an error to shout about
+			} else {
+				error = err instanceof Error ? err.message : 'Something went wrong sending the file.';
+			}
+			sent = false;
+		} finally {
+			sending = false;
+			abort = null;
+		}
+	}
+
+	function cancelSend() {
+		abort?.abort();
+		sending = false;
+	}
+
+	function sendAgain() {
+		sent = false;
+		error = '';
+		percent = 0;
+	}
+
+	// ---- copy ----
+	async function copy(text: string, which: 'code' | 'link') {
+		try {
+			await navigator.clipboard.writeText(text);
+			copied = which;
+			if (copyTimer) clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => (copied = null), 1500);
+		} catch {
+			/* clipboard unavailable */
+		}
+	}
 </script>
 
-<Header />
-<div
-	class="flex h-screen w-full flex-col items-center justify-center bg-white p-6 font-sans text-[#0a0a0a] selection:bg-[#0a0a0a] selection:text-white dark:bg-[#0a0a0a] dark:text-white dark:selection:bg-white dark:selection:text-[#0a0a0a]"
->
-	<main class="relative z-10 w-full max-w-md space-y-16">
-		{#if !serverChecked}
-			<div
-				class="flex h-64 items-center justify-center font-mono text-[10px] tracking-[0.3em] text-[#888] uppercase dark:text-[#aaa]"
-			>
-				Loading...
-			</div>
-		{:else if isServerActive}
-			<div class="space-y-12">
-				<div class="space-y-6 text-center">
-					<a
-						href={resolve('/')}
-						class="inline-block text-[10px] font-bold tracking-[0.2em] text-[#888] uppercase transition-colors hover:text-[#0a0a0a] dark:hover:text-white"
-					>
-						← Back
-					</a>
-					<h2 class="text-4xl font-light tracking-tight text-[#0a0a0a] dark:text-white">
-						Send File
-					</h2>
-					<p class="text-sm text-[#666] dark:text-[#aaa]">Upload the file here to send it.</p>
-				</div>
+<div class="mx-auto w-full max-w-xl flex-1 px-4 py-8 sm:px-6">
+	<a
+		href={resolve('/')}
+		class="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+	>
+		<ArrowLeft size={16} /> Back
+	</a>
 
-				<div class="space-y-6">
-					<button
-						type="button"
-						onclick={() => inputRef?.click()}
-						onkeydown={(e) => {
-							if (e.key === 'Enter' || e.key === ' ') {
-								e.preventDefault();
-								inputRef?.click();
-							}
-						}}
-						ondragover={(e) => {
-							e.preventDefault();
-							isDragging = true;
-						}}
-						ondragleave={() => {
-							isDragging = false;
-						}}
-						ondrop={(e) => {
-							e.preventDefault();
-							isDragging = false;
-							if (e.dataTransfer?.files?.[0]) {
-								file = e.dataTransfer.files[0];
-							}
-						}}
-						class="group flex w-full cursor-pointer flex-col items-center justify-center gap-4 border border-dashed p-12 transition-all {isDragging
-							? 'border-[#0a0a0a] bg-black/5 dark:border-white dark:bg-white/5'
-							: 'border-[#ccc] hover:border-[#0a0a0a] dark:border-[#333] dark:hover:border-white'}"
-					>
-						<Upload
-							size={20}
-							strokeWidth={1.5}
-							class="text-[#888] transition-colors group-hover:text-[#0a0a0a] dark:group-hover:text-white"
-						/>
-						<div class="text-center">
-							<p class="text-sm font-medium text-[#0a0a0a] dark:text-white">
-								{file ? 'Overwrite selection' : 'Mount file for transfer'}
-							</p>
-							<p class="mt-2 text-[10px] tracking-[0.2em] text-[#888] uppercase dark:text-[#aaa]">
-								Max allocation: ∞
-							</p>
-						</div>
-					</button>
+	<h1 class="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+		Send a file
+	</h1>
+	<p class="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+		Choose a file, then share the code with the other device.
+	</p>
 
-					<input
-						bind:this={inputRef}
-						type="file"
-						class="hidden"
-						onchange={(e) => {
-							if (e.currentTarget.files?.[0]) file = e.currentTarget.files[0];
-						}}
-					/>
-
-					{#if file}
-						<div
-							class="flex items-center justify-between border border-[#eaeaea] bg-white p-5 dark:border-[#2a2a2a] dark:bg-[#121212]"
-						>
-							<div class="min-w-0 flex-1">
-								<p class="truncate font-mono text-sm dark:text-white">{file.name}</p>
-								<p
-									class="mt-1 font-mono text-[10px] tracking-[0.2em] text-[#888] uppercase dark:text-[#aaa]"
-								>
-									{(file.size / (1024 * 1024)).toFixed(2)} MB
-								</p>
-							</div>
-							<button
-								onclick={() => (file = null)}
-								class="p-2 text-[10px] font-bold tracking-[0.2em] text-[#0a0a0a] uppercase transition-colors hover:text-red-600 dark:text-white dark:hover:text-red-400"
-							>
-								Drop
-							</button>
-						</div>
-					{/if}
-				</div>
-
-				{#if generatedCode}
-					<div
-						class="space-y-4 border border-[#eaeaea] bg-white p-8 text-center dark:border-[#2a2a2a] dark:bg-[#121212]"
-					>
-						<div
-							class="flex items-center justify-between border-b border-[#eaeaea] pb-4 dark:border-[#2a2a2a]"
-						>
-							<span
-								class="text-[10px] font-bold tracking-[0.2em] text-[#888] uppercase dark:text-[#aaa]"
-							>
-								Session Handshake
-							</span>
-							<button
-								onclick={() => navigator.clipboard.writeText(generatedCode)}
-								class="text-[#888] transition-colors hover:text-[#0a0a0a] dark:hover:text-white"
-							>
-								<Copy size={16} strokeWidth={1.5} />
-							</button>
-						</div>
-						<div class="pt-2 font-mono text-4xl tracking-[0.3em] text-[#0a0a0a] dark:text-white">
-							{generatedCode}
-						</div>
-					</div>
-				{/if}
-
-				{#if file}
-					<button
-						onclick={!generatedCode ? initConnection : handleSend}
-						disabled={!!generatedCode && !peerConnected}
-						class="relative w-full bg-[#0a0a0a] py-6 text-[10px] font-bold tracking-[0.2em] text-white uppercase transition-all hover:bg-black disabled:cursor-not-allowed disabled:bg-[#f5f5f5] disabled:text-[#888] dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-[#eaeaea] dark:disabled:bg-[#1a1a1a] dark:disabled:text-[#555]"
-					>
-						{#if progress > 0}
-							<div
-								class="absolute inset-y-0 left-0 bg-black/10 transition-all duration-300 dark:bg-white/20"
-								style="width: {progress}%"
-							></div>
-							<span class="relative z-10">Transmitting: {progress}%</span>
-						{:else if !generatedCode}
-							Generate Handshake
-						{:else if peerConnected}
-							Execute Transfer
-						{:else}
-							Awaiting Remote Peer...
-						{/if}
-					</button>
-				{/if}
-			</div>
-		{:else}
-			<div
-				class="flex flex-col items-center justify-center space-y-6 py-12 text-center text-[#0a0a0a] dark:text-white"
-			>
-				<div class="font-mono text-5xl font-light">:)</div>
-				<div>
-					<h2 class="text-2xl font-light tracking-tight">Signal Server Offline</h2>
-					<p class="mt-2 text-sm text-[#888] dark:text-[#aaa]">
-						The infrastructure is currently cycling. Hold tight.
-					</p>
-				</div>
-			</div>
+	<!-- connection status -->
+	<div class="mt-4 flex items-center gap-2" aria-live="polite">
+		<span class="pill">
+			{#if signalingConnected}
+				<Wifi size={13} class="text-green-500" /> Online
+			{:else}
+				<WifiOff size={13} class="text-zinc-400" /> Connecting…
+			{/if}
+		</span>
+		{#if connected}
+			<span class="pill text-zinc-900 dark:text-zinc-100">
+				<Check size={13} /> Other device connected
+			</span>
+		{:else if peerStatus === 'failed'}
+			<span class="pill text-zinc-900 dark:text-zinc-100">
+				<WifiOff size={13} /> Connection failed
+			</span>
 		{/if}
-	</main>
+	</div>
+
+	<!-- step 1: choose file -->
+	<div class="mt-6">
+		<button
+			type="button"
+			onclick={() => inputRef?.click()}
+			ondragover={(e) => {
+				e.preventDefault();
+				isDragging = true;
+			}}
+			ondragleave={() => (isDragging = false)}
+			ondrop={onDrop}
+			class="card flex w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed p-8 text-center transition-colors
+				{isDragging
+				? 'border-zinc-400 bg-zinc-100 dark:bg-zinc-800'
+				: 'hover:border-zinc-400 dark:hover:border-zinc-500'}"
+		>
+			<span
+				class="flex h-12 w-12 items-center justify-center rounded-2xl bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+			>
+				<Upload size={22} />
+			</span>
+			<span class="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+				{file ? 'Choose a different file' : 'Drop a file here, or click to choose'}
+			</span>
+			<span class="text-xs text-zinc-500 dark:text-zinc-400">Any file type · any size</span>
+		</button>
+
+		<input bind:this={inputRef} type="file" class="hidden" onchange={onPick} />
+	</div>
+
+	{#if file}
+		<div class="card mt-3 flex items-center gap-3 p-4">
+			<span
+				class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-900 text-white"
+			>
+				<Send size={16} />
+			</span>
+			<div class="min-w-0 flex-1">
+				<p class="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">{file.name}</p>
+				<p class="text-xs text-zinc-500 dark:text-zinc-400">{formatBytes(file.size)}</p>
+			</div>
+			{#if !sending}
+				<button
+					type="button"
+					onclick={() => setFile(null)}
+					class="btn-ghost h-9 w-9 shrink-0 p-0"
+					aria-label="Remove file"
+				>
+					<X size={16} />
+				</button>
+			{/if}
+		</div>
+	{/if}
+
+	<!-- step 2: share code -->
+	<div class="card mt-6 p-5">
+		<div class="flex items-center justify-between gap-3">
+			<h2 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Share this code</h2>
+			<span class="text-xs text-zinc-500 dark:text-zinc-400">
+				{connected ? 'Connected' : 'Waiting for the other device…'}
+			</span>
+		</div>
+
+		<div
+			class="mt-3 flex items-center justify-between gap-3 rounded-xl bg-zinc-100 px-4 py-3 dark:bg-zinc-800"
+		>
+			<span
+				class="font-mono text-2xl font-semibold tracking-[0.15em] text-zinc-900 dark:text-zinc-100"
+			>
+				{displayCode(code)}
+			</span>
+			<button
+				type="button"
+				onclick={() => copy(code, 'code')}
+				class="btn-ghost h-9 w-9 shrink-0 p-0"
+				aria-label="Copy code"
+			>
+				{#if copied === 'code'}<Check size={16} class="text-zinc-500" />{:else}<Copy
+						size={16}
+					/>{/if}
+			</button>
+		</div>
+
+		<div class="mt-3 grid grid-cols-2 gap-2">
+			<button type="button" onclick={() => copy(code, 'code')} class="btn-secondary">
+				{#if copied === 'code'}<Check size={15} class="text-zinc-500" /> Copied{:else}<Copy
+						size={15}
+					/> Copy code{/if}
+			</button>
+			<button type="button" onclick={() => copy(shareLink, 'link')} class="btn-secondary">
+				{#if copied === 'link'}<Check size={15} class="text-zinc-500" /> Copied{:else}<Link2
+						size={15}
+					/> Copy link{/if}
+			</button>
+		</div>
+	</div>
+
+	<!-- transfer status -->
+	{#if file}
+		<div class="mt-6" aria-live="polite">
+			{#if sending}
+				<div class="card p-5">
+					<div class="flex items-center justify-between text-sm">
+						<span class="font-medium text-zinc-900 dark:text-zinc-100">Sending…</span>
+						<span class="text-zinc-500 dark:text-zinc-400">{percent}%</span>
+					</div>
+					<div
+						class="progress-track mt-3"
+						role="progressbar"
+						aria-valuenow={percent}
+						aria-valuemin={0}
+						aria-valuemax={100}
+					>
+						<div class="progress-fill" style="width: {percent}%"></div>
+					</div>
+					<div
+						class="mt-2 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400"
+					>
+						<span>{formatBytes(sentBytes)} of {formatBytes(totalBytes)}</span>
+						{#if speed > 0}<span>{formatSpeed(speed)}</span>{/if}
+					</div>
+					<button type="button" onclick={cancelSend} class="btn-danger mt-4 w-full">
+						<X size={15} /> Cancel
+					</button>
+				</div>
+			{:else if sent}
+				<div class="card flex items-center gap-3 p-5">
+					<span
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-200 text-zinc-900 dark:text-zinc-100"
+					>
+						<Check size={18} />
+					</span>
+					<div class="min-w-0 flex-1">
+						<p class="text-sm font-medium text-zinc-900 dark:text-zinc-100">Sent!</p>
+						<p class="text-xs text-zinc-500 dark:text-zinc-400">
+							The other device received {formatBytes(totalBytes)}.
+						</p>
+					</div>
+					<button type="button" onclick={sendAgain} class="btn-secondary shrink-0">
+						<RotateCcw size={15} /> Send again
+					</button>
+				</div>
+			{:else if !connected}
+				<p class="text-center text-sm text-zinc-500 dark:text-zinc-400">
+					Share the code above — sending starts automatically when the other device connects.
+				</p>
+			{/if}
+
+			{#if error}
+				<div
+					class="card mt-3 border-zinc-300 p-4 text-sm text-zinc-900 dark:border-zinc-700 dark:text-zinc-100"
+					role="alert"
+				>
+					{error}
+					<button type="button" onclick={sendAgain} class="btn-secondary mt-3 w-full">
+						<RotateCcw size={15} /> Try again
+					</button>
+				</div>
+			{/if}
+		</div>
+	{/if}
 </div>

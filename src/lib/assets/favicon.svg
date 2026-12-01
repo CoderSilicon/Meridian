@@ -1,7 +1,5 @@
-<svg id="a831e056-d642-4c4b-94f7-1500628dfdb7" data-name="Layer 1" xmlns="http://www.w3.org/2000/svg" width="211.99mm" height="158.14mm" viewBox="0 0 600.93 448.26">
-  <polygon points="359.64 113.86 311.21 162.16 309.03 164.34 286.95 186.36 263.02 210.24 190.58 282.49 77.83 169.46 77.92 98.78 144.33 98.87 144.27 143.93 190.3 190.07 216.67 163.77 240.6 139.9 264.86 115.7 248.21 99 217.45 68.17 68.51 67.98 1.21 0.5 246.87 0.81 313.29 67.4 312.39 68.29 314.18 68.29 344.93 99.12 359.64 113.86" style="fill: #0a0a0a;stroke: #0a0a0a;stroke-miterlimit: 10"/>
-  <polygon points="241.76 332.92 290.38 284.82 292.58 282.65 314.74 260.72 338.78 236.94 411.51 164.99 523.79 278.48 523.41 349.16 457.01 348.8 457.25 303.74 411.41 257.41 384.94 283.6 360.9 307.38 336.54 331.48 353.13 348.24 383.76 379.2 532.7 380 599.73 447.75 354.06 446.44 287.92 379.58 288.82 378.69 287.04 378.68 256.41 347.73 241.76 332.92" style="fill: #0a0a0a;stroke: #0a0a0a;stroke-miterlimit: 10"/>
-  <circle cx="244.01" cy="280.58" r="10.68" style="fill: #0a0a0a;stroke: #0a0a0a;stroke-miterlimit: 10"/>
-  <path d="M372,261.06A10.68,10.68,0,1,1,372,246,10.67,10.67,0,0,1,372,261.06Z" transform="translate(-8.84 -85.05)" style="fill: #0a0a0a;stroke: #0a0a0a;stroke-miterlimit: 10"/>
-  <rect x="299.13" y="258.53" width="21.08" height="100.55" rx="10.54" transform="translate(300.22 -213.57) rotate(45)" style="fill: #0a0a0a;stroke: #0a0a0a;stroke-miterlimit: 10"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" role="img" aria-label="Rove">
+  <title>Rove</title>
+  <circle cx="15" cy="16" r="10" />
+  <circle cx="22" cy="9" r="3.4" fill="currentColor" stroke="none" />
 </svg>
