@@ -118,7 +118,11 @@
 			},
 			onChannelClose: () => (connected = false),
 			onMessage: (data) => void receiver?.handle(data),
-			onError: (e) => console.error('Rove peer error:', e)
+			onError: (e) => {
+				if (joinTimer) clearTimeout(joinTimer);
+				error = e instanceof Error ? e.message : 'Couldn’t connect. Check the code and try again.';
+				console.error('Rove peer error:', e);
+			}
 		});
 
 		// Friendly timeout if nothing connects.
@@ -135,13 +139,6 @@
 		receiver?.cancel();
 		incoming = null;
 		percent = 0;
-	}
-
-	function resetForAnother() {
-		lastResult = null;
-		incoming = null;
-		percent = 0;
-		error = '';
 	}
 
 	function download(result: ReceiveResult) {
@@ -189,7 +186,7 @@
 	<div class="mt-4 flex items-center gap-2" aria-live="polite">
 		<span class="pill">
 			{#if signalingConnected}
-				<Wifi size={13} class="text-green-500" /> Online
+				<Wifi size={13} class="text-zinc-500" /> Online
 			{:else}
 				<WifiOff size={13} class="text-zinc-400" /> Connecting…
 			{/if}
@@ -287,7 +284,7 @@
 
 					<div
 						class="mt-3 flex items-center gap-1.5 text-xs
-						{lastResult.verified ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-900 dark:text-zinc-100'}"
+						"
 					>
 						{#if lastResult.verified}
 							<ShieldCheck size={14} /> Verified — every byte arrived intact
@@ -304,7 +301,7 @@
 						>
 							<Download size={15} /> Save again
 						</button>
-						<button type="button" onclick={resetForAnother} class="btn-secondary">
+						<button type="button" onclick={leave} class="btn-secondary">
 							<RotateCcw size={15} /> Receive another
 						</button>
 					</div>
