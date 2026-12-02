@@ -50,7 +50,7 @@
 	);
 	const connected = $derived(channelOpen);
 
-	// Auto-send as soon as both a file and a connected peer are ready.
+	// One file per connection. Auto-send as soon as a file + connected peer are ready.
 	$effect(() => {
 		if (file && channelOpen && !sending && !sent) {
 			void startSend();
@@ -59,33 +59,66 @@
 
 	// ---- lifecycle ----
 	onMount(() => {
-		code = generateCode();
-		signaling = new Signaling();
-		signalingConnected = signaling.connected;
-		signaling.onConnect(() => (signalingConnected = true));
-		signaling.onDisconnect(() => (signalingConnected = false));
+		openSession(generateCode());
+	});
 
-		session = Peer.sender(signaling, code, {
+	onDestroy(() => {
+		teardown();
+		if (copyTimer) clearTimeout(copyTimer);
+	});
+
+	// ---- session (Option A: fresh, isolated connection per transfer) ----
+
+	/** Tear down any current session completely. */
+	function teardown() {
+		cancelSend();
+		session?.close();
+		session = null;
+		signaling?.close();
+		signaling = null;
+		channelOpen = false;
+		peerStatus = 'connecting';
+	}
+
+	/** Start a brand-new session with a fresh code + fresh connection. */
+	function openSession(newCode: string) {
+		teardown();
+
+		code = newCode;
+		signalingConnected = false;
+		channelOpen = false;
+		sent = false;
+		error = '';
+
+		const sig = new Signaling();
+		signaling = sig;
+		signalingConnected = sig.connected;
+		sig.onConnect(() => (signalingConnected = true));
+		sig.onDisconnect(() => (signalingConnected = false));
+
+		session = Peer.sender(sig, newCode, {
 			onChannelOpen: () => (channelOpen = true),
-			onChannelClose: () => {
-				channelOpen = false;
-			},
+			onChannelClose: () => (channelOpen = false),
 			onStatus: (status) => (peerStatus = status),
 			onError: (e) => console.error('Rove peer error:', e)
 		});
 
-		signaling.on('receiver-left', () => {
+		sig.on('receiver-left', () => {
 			channelOpen = false;
 			if (sending) cancelSend();
 		});
-	});
+	}
 
-	onDestroy(() => {
-		cancelSend();
-		session?.close();
-		signaling?.close();
-		if (copyTimer) clearTimeout(copyTimer);
-	});
+	/** After one file, reset BOTH sides; sender gets a NEW code + remembers it. */
+	function startNewSession() {
+		file = null;
+		sent = false;
+		sentBytes = 0;
+		totalBytes = 0;
+		percent = 0;
+		speed = 0;
+		openSession(generateCode());
+	}
 
 	// ---- file selection ----
 	function setFile(next: File | null) {
@@ -143,12 +176,11 @@
 			sentBytes = current.size;
 			speed = 0;
 			if (!result.acknowledged) {
-				// Sent everything, but the peer couldn't verify integrity.
 				error = 'Sent, but the other device couldn’t verify the file.';
 			}
 		} catch (err) {
 			if (err instanceof TransferCancelledError) {
-				// user/peer cancelled — not an error to shout about
+				// cancelled — not an error to shout about
 			} else {
 				error = err instanceof Error ? err.message : 'Something went wrong sending the file.';
 			}
@@ -162,12 +194,6 @@
 	function cancelSend() {
 		abort?.abort();
 		sending = false;
-	}
-
-	function sendAgain() {
-		sent = false;
-		error = '';
-		percent = 0;
 	}
 
 	// ---- copy ----
@@ -202,19 +228,19 @@
 	<div class="mt-4 flex items-center gap-2" aria-live="polite">
 		<span class="pill">
 			{#if signalingConnected}
-				<Wifi size={13} class="text-green-500" /> Online
+				<Wifi size={13} class="text-zinc-500" /> Online
 			{:else}
 				<WifiOff size={13} class="text-zinc-400" /> Connecting…
 			{/if}
 		</span>
 		{#if connected}
-			<span class="pill text-zinc-900 dark:text-zinc-100">
-				<Check size={13} /> Other device connected
-			</span>
+			<span class="pill text-zinc-900 dark:text-zinc-100"
+				><Check size={13} /> Other device connected</span
+			>
 		{:else if peerStatus === 'failed'}
-			<span class="pill text-zinc-900 dark:text-zinc-100">
-				<WifiOff size={13} /> Connection failed
-			</span>
+			<span class="pill text-zinc-900 dark:text-zinc-100"
+				><WifiOff size={13} /> Connection failed</span
+			>
 		{/if}
 	</div>
 
@@ -276,9 +302,9 @@
 	<div class="card mt-6 p-5">
 		<div class="flex items-center justify-between gap-3">
 			<h2 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Share this code</h2>
-			<span class="text-xs text-zinc-500 dark:text-zinc-400">
-				{connected ? 'Connected' : 'Waiting for the other device…'}
-			</span>
+			<span class="text-xs text-zinc-500 dark:text-zinc-400"
+				>{connected ? 'Connected' : 'Waiting for the other device…'}</span
+			>
 		</div>
 
 		<div
@@ -286,9 +312,8 @@
 		>
 			<span
 				class="font-mono text-2xl font-semibold tracking-[0.15em] text-zinc-900 dark:text-zinc-100"
+				>{displayCode(code)}</span
 			>
-				{displayCode(code)}
-			</span>
 			<button
 				type="button"
 				onclick={() => copy(code, 'code')}
@@ -339,26 +364,25 @@
 						<span>{formatBytes(sentBytes)} of {formatBytes(totalBytes)}</span>
 						{#if speed > 0}<span>{formatSpeed(speed)}</span>{/if}
 					</div>
-					<button type="button" onclick={cancelSend} class="btn-danger mt-4 w-full">
-						<X size={15} /> Cancel
-					</button>
+					<button type="button" onclick={cancelSend} class="btn-danger mt-4 w-full"
+						><X size={15} /> Cancel</button
+					>
 				</div>
 			{:else if sent}
 				<div class="card flex items-center gap-3 p-5">
 					<span
 						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-200 text-zinc-900 dark:text-zinc-100"
+						><Check size={18} /></span
 					>
-						<Check size={18} />
-					</span>
 					<div class="min-w-0 flex-1">
 						<p class="text-sm font-medium text-zinc-900 dark:text-zinc-100">Sent!</p>
 						<p class="text-xs text-zinc-500 dark:text-zinc-400">
 							The other device received {formatBytes(totalBytes)}.
 						</p>
 					</div>
-					<button type="button" onclick={sendAgain} class="btn-secondary shrink-0">
-						<RotateCcw size={15} /> Send again
-					</button>
+					<button type="button" onclick={startNewSession} class="btn-secondary shrink-0"
+						><RotateCcw size={15} /> Send again</button
+					>
 				</div>
 			{:else if !connected}
 				<p class="text-center text-sm text-zinc-500 dark:text-zinc-400">
@@ -372,9 +396,9 @@
 					role="alert"
 				>
 					{error}
-					<button type="button" onclick={sendAgain} class="btn-secondary mt-3 w-full">
-						<RotateCcw size={15} /> Try again
-					</button>
+					<button type="button" onclick={startNewSession} class="btn-secondary mt-3 w-full"
+						><RotateCcw size={15} /> Try again</button
+					>
 				</div>
 			{/if}
 		</div>

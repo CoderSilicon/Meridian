@@ -47,6 +47,8 @@ export class Peer {
 	#onReceiverJoined = () => void this.#makeOffer();
 	#onOffer = (raw: unknown) => void this.#answerOffer(raw);
 	#onAnswer = (raw: unknown) => void this.#acceptAnswer(raw);
+	#onRoomNotFound = (raw: unknown) => this.#emitRoomError('room-not-found', raw);
+	#onRoomFull = (raw: unknown) => this.#emitRoomError('room-full', raw);
 
 	private constructor(
 		signaling: Signaling,
@@ -95,6 +97,8 @@ export class Peer {
 		const peer = new Peer(signaling, code, handlers, 'receiver');
 		peer.pc.ondatachannel = (event) => peer.#attachChannel(event.channel);
 		peer.#signaling.on('offer', peer.#onOffer);
+		peer.#signaling.on('room-not-found', peer.#onRoomNotFound);
+		peer.#signaling.on('room-full', peer.#onRoomFull);
 		peer.#signaling.emit('join-room', { code });
 		peer.#handlers.onStatus?.('connecting');
 		return peer;
@@ -126,6 +130,8 @@ export class Peer {
 		this.#signaling.off('receiver-joined', this.#onReceiverJoined);
 		this.#signaling.off('offer', this.#onOffer);
 		this.#signaling.off('answer', this.#onAnswer);
+		this.#signaling.off('room-not-found', this.#onRoomNotFound);
+		this.#signaling.off('room-full', this.#onRoomFull);
 
 		try {
 			this.channel?.close();
@@ -199,6 +205,11 @@ export class Peer {
 		}
 	}
 
+	#emitRoomError(kind: 'room-not-found' | 'room-full', raw: unknown): void {
+		const code = (raw as { code?: string } | null)?.code;
+		this.#handlers.onError?.(new RoomError(kind, code));
+	}
+
 	async #addCandidate(raw: unknown): Promise<void> {
 		if (this.#closed) return;
 		const init = extractCandidate(raw);
@@ -253,6 +264,21 @@ export class Peer {
 				this.#handlers.onStatus?.('failed');
 				break;
 		}
+	}
+}
+
+/** A room can't be used: it doesn't exist, or it's already full. */
+export class RoomError extends Error {
+	constructor(
+		readonly kind: 'room-not-found' | 'room-full',
+		readonly code?: string
+	) {
+		super(
+			kind === 'room-full'
+				? 'That code is already in use. Ask for a fresh code.'
+				: 'That code isn’t active. Check it and try again.'
+		);
+		this.name = 'RoomError';
 	}
 }
 
